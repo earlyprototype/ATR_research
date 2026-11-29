@@ -108,7 +108,7 @@ def gated_loop(model, prompt, layer_start, layer_end, max_iter, check_start,
 
     # Mid-prompt checkpoint/resume (operational only; the loop state is saved
     # and restored exactly, so the iterate sequence is identical to an
-    # uninterrupted run — determinism is per-iteration, not per-process).
+    # uninterrupted run: determinism is per-iteration, not per-process).
     if ckpt_path is not None and Path(ckpt_path).exists():
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         current_tensor = ck["current_tensor"]

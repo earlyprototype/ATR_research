@@ -104,3 +104,49 @@ None. The run followed the spec's frozen parameters exactly.
 `output/exp015_natural_ari.json` (gate values, partitions, ARI, p-values,
 sweep), `output/exp015_run.log` (run log), `exp015_natural_ari.py` (the
 input-adaptation script).
+
+---
+
+## 2026-08-03 (consolidated 2026-11-29): EXP_015-FORCED natural-strength forced-seed control
+
+**Spec:** `../../EXP_015_FORCED_SPEC.md` (pre-registered at `aa079c7` on 2026-08-02 with the `EXP_015-FORCED` register row, before any run output existed; chartered under issue #72 part 1).
+**Consolidation provenance:** executed on 2026-08-02 and 2026-08-03 on branch `claude/issue-72-exp015-followup` (`3e5b027` gates, `65fe951` attempt 1) and merged onto `main` on 2026-11-29 under operator consolidation delegation.
+
+**The answer first: starting the medium model directly inside the loud `D` state at natural loudness does not sustain `D`.** Across all 25 registered prompts, initializing the full-stack loop with the prompt's own committed loud-run `D` terminal tensor rescaled to natural first-layer entry loudness and iterating at natural loudness for 300 steps produced the `D` readout on **0 of 25** prompts (pre-registered pass criterion: at least 13 of 25) and reached the registered lag-1 settling gate on **0 of 25** prompts. Every run left the seeded `D` state and ended in the same function-word and article readout family observed in unseeded natural-loudness runs. Because attempt 1 committed 12 hours 44 minutes after the spec (`12:09 UTC` on 2026-08-02 to `00:53 UTC` on 2026-08-03), exceeding the specification's 12-hour wall-clock budget cap (spec section 8), attempts 2 and 3 did not execute in that container session. Under spec section 8, reading (2) holds on the executed attempt: `D` is not merely unreached from prompt seeds at natural loudness, it is unstable there even when the loop starts inside it.
+
+### Machinery gates (spec section 4): PASS
+
+Before attempt 1 ran, `exp015_forced.py --attempt gates` verified input weight and tokenizer SHA-256 digests against the three digests recorded in `EXP_010c_PERM_SPEC.md`, verified all 25 natural layer-0 norms against `output/natural_resid_norms_energynorm_A0.json` to four decimal places, and passed both loop gates (`output/exp015_forced_gates.json`, log `output/exp015_forced_gates.log`):
+
+| Gate | Prompt | Observed | Criterion | Status |
+|---|---|---|---|---|
+| G1 (loud replication) | `E01_politics` | token `D` (id 35), lock at iteration 120, cosine 0.9999999 vs committed mean | token `D`, lock 120, cosine above 0.9999 | PASS |
+| G1 (loud replication) | `D01_water` | token `D` (id 35), lock at iteration 120, cosine 1.0000000 vs committed mean | token `D`, lock 120, cosine above 0.9999 | PASS |
+| G2 (engine equivalence at natural strength, cap 60) | `E01_politics` | maximum elementwise absolute difference `0.0` vs `atr_engine2.run_atr_gated` | at most `1e-5` | PASS |
+| G2 (engine equivalence at natural strength, cap 60) | `D01_water` | maximum elementwise absolute difference `0.0` vs `atr_engine2.run_atr_gated` | at most `1e-5` | PASS |
+
+### Attempt 1, FORCED-SEED (25 prompts, cap 300, natural loudness)
+
+Each prompt's committed loud A0 last-position vector from `output/terminals_full.pt` was tiled across token positions, rescaled to that prompt's natural layer-0 norm, and iterated for up to 300 steps under the registered lag-1 gate (cosine above 0.999 across three checks every 10 steps from step 100).
+
+| Quantity | Observed | Scale and baseline |
+|---|---|---|
+| Endpoint `D` readouts (token id 35) | **0 of 25** | Pre-registered pass bar: at least 13 of 25; loud A0 baseline: 25 of 25 |
+| Runs passing the lag-1 settling gate by step 300 | **0 of 25** | Loud A0 baseline: 25 of 25 lock at step 120, the earliest check window |
+| Endpoint readout tokens across the 25 prompts | `A` on 17, `An` on 3, `The` on 3, `,` on 1, `1` on 1 | Same unspaced function-word and article family as unseeded Control B natural runs |
+| Final step-to-step mean-vector cosine (`final_cos_sim_mean`) | median **0.8158** (range 0.4631 to 0.8922) | Scale -1 to 1; gate requires above 0.999 on three consecutive checks |
+| Lag-scan cosine at lag 4 (descriptive, recorded per run) | at or above 0.999 on **20 of 25** prompts (median **1.0000**, range 0.6510 to 1.0000) | Lag 1 median 0.5537, lag 2 median 0.4476, lag 3 median 0.5815 (0 of 25 at or above 0.999 at lags 1, 2, 3) |
+
+Because attempt 1 failed its `D`-retention criterion (`0 of 25` vs `13 of 25`), the conditional partition comparison of spec section 6 did not run. The descriptive lag scan recorded inside `output/exp015_forced_attempt1.json` adds one established mechanical observation: rather than wandering unstructured, 20 of the 25 forced-seed natural-loudness trajectories locked into a period-4 oscillation (cosine 1.0000 at lag 4) that a lag-1 gate scores as unsettled.
+
+### Budget disposition and remaining probes (spec section 8)
+
+Attempt 1 finished at `00:53 UTC` on 2026-08-03, 12 hours 44 minutes after the spec commit (`12:09 UTC` on 2026-08-02), after container process interruptions handled by deterministic per-prompt shard and mid-prompt checkpoint resume (verified in the commit record on the first three prompts). Per spec section 8 ("If wall-clock time exceeds 12 hours before the menu completes, the remaining attempts are recorded as not executed within budget and reading (2) is evaluated on the attempts that did run"), attempts 2 (`EXTENDED-CAP`, 5 prompts, cap 2,000) and 3 (`MID-BAND`, 5 prompts, cap 1,000, diagnostic) are recorded as not executed within budget, and reading (2) applies to the executed attempt. Issue #72 stays open so the operator can decide whether to commission the two 5-prompt probes on a machine with cached `gpt2-medium` weights or close #72 on reading (2).
+
+### Deviations
+
+Chunked execution with exact per-prompt shard and mid-prompt state checkpointing in `exp015_forced.py` to survive container process kills; per-iteration determinism verified (`0.0` elementwise difference in G2 and exact reproduction across resume). Attempts 2 and 3 unexecuted under the spec section 8 12-hour wall-clock cap.
+
+### Artifacts
+
+`exp015_forced.py`, `output/exp015_forced_gates.json`, `output/exp015_forced_gates.log`, `output/exp015_forced_attempt1.json`, `output/exp015_forced_attempt1.log`, `output/terminals_exp015_forced_attempt1.pt`.
