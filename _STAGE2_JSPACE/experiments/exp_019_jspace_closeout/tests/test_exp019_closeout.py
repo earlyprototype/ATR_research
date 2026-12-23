@@ -61,32 +61,56 @@ class TestSwapEngine(unittest.TestCase):
 
 
 class TestShardMerge(unittest.TestCase):
-    def test_weighted_merge_exact_and_rejects_gaps(self):
+    def test_weighted_merge_exact_dict_and_rejects_gaps(self):
         from common import merge_jacobian_shards
 
         g = torch.Generator().manual_seed(7)
-        # Simulate 4 shards with unequal valid-position weights
+        # Simulate 4 shards with unequal n_prompts weights matching jlens.fit & JacobianLens.merge
         shards = []
-        weights = [1100, 1085, 1110, 1092]
-        true_sum = [torch.zeros(16, 16) for _ in range(3)]
-        total_w = sum(weights)
-        for k, w in enumerate(weights):
-            jacs = [torch.randn(16, 16, generator=g) for _ in range(3)]
-            for l in range(3):
-                true_sum[l] += jacs[l] * w
+        counts = [25, 25, 25, 25]
+        layer_keys = [0, 1, 2]
+        true_sum = {l: torch.zeros(16, 16) for l in layer_keys}
+        total_n = sum(counts)
+        cursor = 0
+        for k, n_p in enumerate(counts):
+            jacs = {l: torch.randn(16, 16, generator=g) for l in layer_keys}
+            for l in layer_keys:
+                true_sum[l] += jacs[l] * n_p
             shards.append({
                 "shard_index": k,
-                "start": k * 25,
-                "end": (k + 1) * 25,
-                "n_valid_positions": w,
+                "start": cursor,
+                "end": cursor + n_p,
+                "n_prompts": n_p,
                 "jacobians": jacs,
             })
+            cursor += n_p
 
         merged = merge_jacobian_shards(shards, expected_total_prompts=100)
-        self.assertEqual(len(merged), 3)
-        for l in range(3):
-            expected = true_sum[l] / total_w
+        self.assertIsInstance(merged, dict)
+        self.assertEqual(sorted(merged.keys()), layer_keys)
+        for l in layer_keys:
+            expected = true_sum[l] / total_n
             self.assertTrue(torch.allclose(merged[l], expected, atol=1e-6))
+
+        # Unequal shard sizes must weight by n_prompts (identical to JacobianLens.merge)
+        unequal = [
+            {
+                "shard_index": 0,
+                "start": 0,
+                "end": 1,
+                "n_prompts": 1,
+                "jacobians": {0: torch.full((4, 4), 10.0)},
+            },
+            {
+                "shard_index": 1,
+                "start": 1,
+                "end": 4,
+                "n_prompts": 3,
+                "jacobians": {0: torch.full((4, 4), 2.0)},
+            },
+        ]
+        merged_u = merge_jacobian_shards(unequal, expected_total_prompts=4)
+        self.assertTrue(torch.allclose(merged_u[0], torch.full((4, 4), 4.0), atol=1e-6))
 
         # Gap detection
         bad = [s for s in shards if s["shard_index"] != 2]
@@ -98,6 +122,58 @@ class TestShardMerge(unittest.TestCase):
         overlap[1] = dict(overlap[1], start=20)
         with self.assertRaises(ValueError):
             merge_jacobian_shards(overlap, expected_total_prompts=100)
+
+
+class TestCorpusAndWorkflowGuards(unittest.TestCase):
+    def test_committed_wikitext_corpus_loads_with_verified_sha(self):
+        from fit_medium_shard import COMMITTED_PROMPTS_SHA256, load_fitting_prompts
+
+        prompts, source, digest = load_fitting_prompts(100)
+        self.assertEqual(len(prompts), 100)
+        self.assertEqual(digest, COMMITTED_PROMPTS_SHA256)
+        self.assertIn("wikitext_prompts_160.json", source)
+        self.assertTrue(all(len(p.strip()) >= 600 for p in prompts))
+
+    def test_workflow_prevents_silent_failures_and_tests_all_paths(self):
+        repo_root = os.path.abspath(os.path.join(EXP_DIR, "..", "..", ".."))
+        wf_path = os.path.join(repo_root, ".github", "workflows", "jspace-closeout.yml")
+        text = open(wf_path, encoding="utf-8").read()
+
+        # Must never strip transformer-lens dependencies with --no-deps
+        self.assertNotIn("--no-deps transformer-lens", text)
+
+        # Every pipeline using `| tee` must run under `set -euo pipefail`
+        import yaml
+        wf = yaml.safe_load(text)
+        for job_name, job in wf["jobs"].items():
+            for step in job.get("steps", []):
+                run_cmd = step.get("run", "")
+                if "| tee" in run_cmd:
+                    self.assertIn(
+                        "set -euo pipefail",
+                        run_cmd,
+                        f"Job {job_name} step {step.get('name')!r} pipes to tee without set -euo pipefail",
+                    )
+
+        # Cloud preflight must exercise all four script families live
+        preflight_text = "\n".join(
+            step.get("run", "") for step in wf["jobs"]["cloud-preflight"]["steps"]
+        )
+        for required_token in (
+            "HookedTransformer",
+            "run_small_census.py",
+            "build_upgraded_batteries.py",
+            "run_swaps_exp019.py",
+            "fit_medium_shard.py",
+            "merge_medium_shards.py",
+            "summarize_closeout.py",
+        ):
+            self.assertIn(required_token, preflight_text)
+
+        # Every production compute job must verify output files with test -s before upload
+        for job_name in ("small-census", "fit-medium-lens", "merge-medium-lens", "medium-swaps", "small-upgraded", "summarize"):
+            job_runs = "\n".join(step.get("run", "") for step in wf["jobs"][job_name]["steps"])
+            self.assertIn("test -s", job_runs, f"Job {job_name} missing test -s output verification")
 
 
 class TestDisjointBatteries(unittest.TestCase):
@@ -145,10 +221,70 @@ class TestDisjointBatteries(unittest.TestCase):
             for f in scoreable:
                 self.assertNotIn(f["target_answer"], f["clean_top5"])
 
+    def test_disjoint_country_pairs_checks_token_id_exclusion(self):
+        from build_upgraded_batteries import build_disjoint_country_pairs
+
+        # Even if clean_top5 string is a BPE prefix (" Fren"), matching target_answer_tok
+        # inside clean_top5_ids must mark that function non-scoreable (Brazil -> France).
+        fake_clean = {
+            "Brazil": {
+                "country_tok": 101,
+                "funcs": {
+                    "capital": {"clean_rank": 1, "clean_top5": [" Brasil"], "clean_top5_ids": [300], "clean_answer_tok": 300},
+                    "language": {"clean_rank": 1, "clean_top5": [" Portug", " Fren"], "clean_top5_ids": [301, 201], "clean_answer_tok": 301},
+                    "continent": {"clean_rank": 1, "clean_top5": [" South"], "clean_top5_ids": [302], "clean_answer_tok": 302},
+                },
+            },
+            "France": {
+                "country_tok": 100,
+                "funcs": {
+                    "capital": {"clean_rank": 1, "clean_top5": [" Paris"], "clean_top5_ids": [200], "clean_answer_tok": 200},
+                    "language": {"clean_rank": 1, "clean_top5": [" French"], "clean_top5_ids": [201], "clean_answer_tok": 201},
+                    "continent": {"clean_rank": 1, "clean_top5": [" Europe"], "clean_top5_ids": [202], "clean_answer_tok": 202},
+                },
+            },
+        }
+        pairs = build_disjoint_country_pairs(fake_clean, min_scoreable=2, max_clean_rank=3)
+        self.assertEqual(len(pairs), 1)
+        by_f = {f["func"]: f for f in pairs[0]["funcs"]}
+        self.assertFalse(by_f["language"]["scoreable"])
+        self.assertTrue(by_f["capital"]["scoreable"])
+        self.assertTrue(by_f["continent"]["scoreable"])
+
+    def test_disjoint_country_pairs_allows_2_of_3_clean_and_never_scores_unclean_func(self):
+        from build_upgraded_batteries import build_disjoint_country_pairs
+
+        # Brazil fails capital (rank 9) but passes language and continent (rank 1).
+        # It must still form a disjoint pair with 2 scoreable functions, and capital must NOT be scoreable.
+        fake_clean = {
+            "Brazil": {
+                "country_tok": 101,
+                "funcs": {
+                    "capital": {"clean_rank": 9, "clean_top5": [" Rio"], "clean_top5_ids": [999], "clean_answer_tok": 300},
+                    "language": {"clean_rank": 1, "clean_top5": [" Portug"], "clean_top5_ids": [301], "clean_answer_tok": 301},
+                    "continent": {"clean_rank": 1, "clean_top5": [" South"], "clean_top5_ids": [302], "clean_answer_tok": 302},
+                },
+            },
+            "France": {
+                "country_tok": 100,
+                "funcs": {
+                    "capital": {"clean_rank": 1, "clean_top5": [" Paris"], "clean_top5_ids": [200], "clean_answer_tok": 200},
+                    "language": {"clean_rank": 1, "clean_top5": [" French"], "clean_top5_ids": [201], "clean_answer_tok": 201},
+                    "continent": {"clean_rank": 1, "clean_top5": [" Europe"], "clean_top5_ids": [202], "clean_answer_tok": 202},
+                },
+            },
+        }
+        pairs = build_disjoint_country_pairs(fake_clean, min_scoreable=2, max_clean_rank=3)
+        self.assertEqual(len(pairs), 1)
+        by_f = {f["func"]: f for f in pairs[0]["funcs"]}
+        self.assertFalse(by_f["capital"]["scoreable"])
+        self.assertTrue(by_f["language"]["scoreable"])
+        self.assertTrue(by_f["continent"]["scoreable"])
+
     def test_twohop_rank1_and_concept_disjoint_split(self):
         from build_upgraded_batteries import TWO_HOP_CANDIDATES, partition_disjoint_twohop
 
-        self.assertGreaterEqual(len(TWO_HOP_CANDIDATES), 100)
+        self.assertGreaterEqual(len(TWO_HOP_CANDIDATES), 160)
 
         # Simulate clean pilot where 90 items pass strict rank-1 and 10 fail (rank 2)
         piloted = []

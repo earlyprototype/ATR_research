@@ -99,6 +99,27 @@ COUNTRY_CATALOG: Dict[str, Dict[str, str]] = {
     "Peru": {"capital": " Lima", "language": " Spanish", "continent": " South"},
     "Argentina": {"capital": " Buenos", "language": " Spanish", "continent": " South"},
     "Australia": {"capital": " Canberra", "language": " English", "continent": " Australia"},
+    "England": {"capital": " London", "language": " English", "continent": " Europe"},
+    "Switzerland": {"capital": " Bern", "language": " German", "continent": " Europe"},
+    "Netherlands": {"capital": " Amsterdam", "language": " Dutch", "continent": " Europe"},
+    "Croatia": {"capital": " Zagreb", "language": " Croatian", "continent": " Europe"},
+    "Bulgaria": {"capital": " Sofia", "language": " Bulgarian", "continent": " Europe"},
+    "Serbia": {"capital": " Belgrade", "language": " Serbian", "continent": " Europe"},
+    "Iceland": {"capital": " Reykjavik", "language": " Icelandic", "continent": " Europe"},
+    "Colombia": {"capital": " Bogota", "language": " Spanish", "continent": " South"},
+    "Venezuela": {"capital": " Caracas", "language": " Spanish", "continent": " South"},
+    "Malaysia": {"capital": " Kuala", "language": " Malay", "continent": " Asia"},
+    "Philippines": {"capital": " Manila", "language": " Filipino", "continent": " Asia"},
+    "Singapore": {"capital": " Singapore", "language": " English", "continent": " Asia"},
+    "Taiwan": {"capital": " Taipei", "language": " Chinese", "continent": " Asia"},
+    "Syria": {"capital": " Damascus", "language": " Arabic", "continent": " Asia"},
+    "Jordan": {"capital": " Amman", "language": " Arabic", "continent": " Asia"},
+    "Lebanon": {"capital": " Beirut", "language": " Arabic", "continent": " Asia"},
+    "Nepal": {"capital": " Kathmandu", "language": " Nepali", "continent": " Asia"},
+    "Algeria": {"capital": " Algiers", "language": " Arabic", "continent": " Africa"},
+    "Libya": {"capital": " Tripoli", "language": " Arabic", "continent": " Africa"},
+    "Sudan": {"capital": " Khartoum", "language": " Arabic", "continent": " Africa"},
+    "Jamaica": {"capital": " Kingston", "language": " English", "continent": " North"},
 }
 
 
@@ -113,8 +134,9 @@ def build_disjoint_country_pairs(
       1. Every country appears at most once across ALL constructed pairs (both
          within heldout and across tuning vs heldout), eliminating shared-direction
          statistical dependence.
-      2. Every scoreable function strictly excludes target_answer from the
-         unmodified model's top-5 next words (strict baseline exclusion).
+      2. Every scoreable function requires BOTH clean_rank <= max_clean_rank on
+         the unmodified source country AND strict exclusion of target_answer (by
+         string and token ID) from the unmodified model's top-5 next words.
       3. Every retained pair has at least `min_scoreable` scoreable functions
          (preferring cross-continent pairings so all 3 functions differ).
     """
@@ -126,11 +148,13 @@ def build_disjoint_country_pairs(
         if rec.get("country_tok") is None:
             continue
         funcs = rec["funcs"]
-        if all(funcs[f]["clean_rank"] <= max_clean_rank for f in COUNTRY_FRAMES):
-            eligible.append(c)
+        n_clean = sum(1 for f in COUNTRY_FRAMES if funcs[f]["clean_rank"] <= max_clean_rank)
+        if n_clean >= min_scoreable:
+            eligible.append((n_clean, c))
 
-    # Greedy cross-continent pairing maximising 3-scoreable disjoint pairs
-    unused = list(eligible)
+    # Prioritize countries with 3 clean functions first, then alphabetical
+    eligible.sort(key=lambda item: (-item[0], item[1]))
+    unused = [c for (_, c) in eligible]
     raw_pairs: List[Tuple[str, str, List[dict]]] = []
 
     def evaluate_pair(src: str, tgt: str) -> List[dict]:
@@ -141,15 +165,25 @@ def build_disjoint_country_pairs(
             a_src = COUNTRY_CATALOG[src][f]
             a_tgt = COUNTRY_CATALOG[tgt][f]
             top5 = src_rec[f].get("clean_top5", [])
-            strict_ok = (a_src != a_tgt) and (a_tgt not in top5)
+            top5_ids = set(src_rec[f].get("clean_top5_ids", []))
+            src_tok = src_rec[f]["clean_answer_tok"]
+            tgt_tok = tgt_rec[f]["clean_answer_tok"]
+            strict_ok = (
+                (src_rec[f]["clean_rank"] <= max_clean_rank)
+                and (tgt_rec[f]["clean_rank"] <= max_clean_rank)
+                and (a_src != a_tgt)
+                and (src_tok != tgt_tok)
+                and (a_tgt not in top5)
+                and (tgt_tok not in top5_ids)
+            )
             out_funcs.append(
                 dict(
                     func=f,
                     prompt=tmpl.replace("{X}", src),
                     clean_answer=a_src,
                     target_answer=a_tgt,
-                    clean_answer_tok=src_rec[f]["clean_answer_tok"],
-                    target_answer_tok=tgt_rec[f]["clean_answer_tok"],
+                    clean_answer_tok=src_tok,
+                    target_answer_tok=tgt_tok,
                     clean_rank=src_rec[f]["clean_rank"],
                     clean_top5=list(top5),
                     scoreable=bool(strict_ok),
@@ -196,25 +230,25 @@ def build_disjoint_country_pairs(
 # Each tuple: (name, prompt, source_concept, target_concept, clean_answer, target_answer)
 # Every source/target pair is distinct so partitioning into concept-disjoint halves yields >= 40 held-out items.
 _TWO_HOP_SPECS = [
-    # Group 1: Famous capitals & countries -> landmarks / languages / rivers / currencies
-    ("c01", "The Eiffel Tower stands in the capital city of France, which is", " France", " Italy", " Paris", " Rome"),
-    ("c02", "The Colosseum stands in the capital city of Italy, which is", " Italy", " Spain", " Rome", " Madrid"),
-    ("c03", "The Prado Museum sits in the capital of Spain, which is", " Spain", " Germany", " Madrid", " Berlin"),
-    ("c04", "The Brandenburg Gate stands in the capital of Germany, which is", " Germany", " Poland", " Berlin", " Warsaw"),
-    ("c05", "The Acropolis overlooks the capital of Greece, which is", " Greece", " Egypt", " Athens", " Cairo"),
-    ("c06", "The Great Pyramid lies near the capital of Egypt, which is", " Egypt", " Japan", " Cairo", " Tokyo"),
-    ("c07", "Mount Fuji sits near the capital of Japan, which is", " Japan", " China", " Tokyo", " Beijing"),
-    ("c08", "The Forbidden City stands in the capital of China, which is", " China", " Russia", " Beijing", " Moscow"),
-    ("c09", "The Kremlin stands in the capital of Russia, which is", " Russia", " Sweden", " Moscow", " Stockholm"),
-    ("c10", "The Nobel banquet takes place in the capital of Sweden, which is", " Sweden", " Norway", " Stockholm", " Oslo"),
-    ("c11", "The Viking ships are displayed in the capital of Norway, which is", " Norway", " Denmark", " Oslo", " Copenhagen"),
-    ("c12", "Tivoli Gardens sits in the capital of Denmark, which is", " Denmark", " Finland", " Copenhagen", " Helsinki"),
+    # Group 1: Famous capitals & countries -> natural "...capital city of" completion
+    ("c01", "The parliament of France meets in its capital city of", " France", " Italy", " Paris", " Rome"),
+    ("c02", "The parliament of Italy meets in its capital city of", " Italy", " Spain", " Rome", " Madrid"),
+    ("c03", "The parliament of Spain meets in its capital city of", " Spain", " Germany", " Madrid", " Berlin"),
+    ("c04", "The parliament of Germany meets in its capital city of", " Germany", " Poland", " Berlin", " Warsaw"),
+    ("c05", "The parliament of Greece meets in its capital city of", " Greece", " Egypt", " Athens", " Cairo"),
+    ("c06", "The parliament of Egypt meets in its capital city of", " Egypt", " Japan", " Cairo", " Tokyo"),
+    ("c07", "The parliament of Japan meets in its capital city of", " Japan", " China", " Tokyo", " Beijing"),
+    ("c08", "The parliament of China meets in its capital city of", " China", " Russia", " Beijing", " Moscow"),
+    ("c09", "The parliament of Russia meets in its capital city of", " Russia", " Sweden", " Moscow", " Stockholm"),
+    ("c10", "The parliament of Sweden meets in its capital city of", " Sweden", " Norway", " Stockholm", " Oslo"),
+    ("c11", "The parliament of Norway meets in its capital city of", " Norway", " Denmark", " Oslo", " Copenhagen"),
+    ("c12", "The parliament of Denmark meets in its capital city of", " Denmark", " Finland", " Copenhagen", " Helsinki"),
     ("c13", "The parliament of Finland meets in its capital city of", " Finland", " Austria", " Helsinki", " Vienna"),
-    ("c14", "Mozart composed music in the capital of Austria, which is", " Austria", " Hungary", " Vienna", " Budapest"),
-    ("c15", "The Danube flows through the capital of Hungary, which is", " Hungary", " Ireland", " Budapest", " Dublin"),
-    ("c16", "Trinity College stands in the capital of Ireland, which is", " Ireland", " Portugal", " Dublin", " Lisbon"),
-    ("c17", "The Tagus river meets the sea at the capital of Portugal, which is", " Portugal", " Belgium", " Lisbon", " Brussels"),
-    ("c18", "The European Parliament meets in the capital of Belgium, which is", " Belgium", " Canada", " Brussels", " Ottawa"),
+    ("c14", "The parliament of Austria meets in its capital city of", " Austria", " Hungary", " Vienna", " Budapest"),
+    ("c15", "The parliament of Hungary meets in its capital city of", " Hungary", " Ireland", " Budapest", " Dublin"),
+    ("c16", "The parliament of Ireland meets in its capital city of", " Ireland", " Portugal", " Dublin", " Lisbon"),
+    ("c17", "The parliament of Portugal meets in its capital city of", " Portugal", " Belgium", " Lisbon", " Brussels"),
+    ("c18", "The parliament of Belgium meets in its capital city of", " Belgium", " Canada", " Brussels", " Ottawa"),
     ("c19", "The parliament of Canada sits in the capital city of", " Canada", " Australia", " Ottawa", " Canberra"),
     ("c20", "The parliament of Australia sits in the capital city of", " Australia", " Turkey", " Canberra", " Ankara"),
     # Group 2: Languages by country (distinct concepts)
@@ -322,6 +356,68 @@ _TWO_HOP_SPECS = [
     ("d28", "A map helps a hiker follow the right", " map", " menu", " trail", " order"),
     ("d29", "A menu lists the meals served inside a", " menu", " ballot", " restaurant", " election"),
     ("d30", "A ballot is dropped into a box during an", " ballot", " receipt", " election", " purchase"),
+    # Group 7: Crisp everyday tools, sports, food, places (distinct single-token pairs)
+    ("e01", "A hammer is used to pound", " hammer", " screwdriver", " nails", " screws"),
+    ("e02", "A toothbrush is used to clean your", " toothbrush", " comb", " teeth", " hair"),
+    ("e03", "A spoon is used to eat hot", " spoon", " fork", " soup", " steak"),
+    ("e04", "A stove in the kitchen is used to cook", " stove", " dryer", " food", " clothes"),
+    ("e05", "A refrigerator keeps milk and meat", " refrigerator", " furnace", " cold", " warm"),
+    ("e06", "A toaster browns slices of", " toaster", " blender", " bread", " fruit"),
+    ("e07", "A dishwasher washes dirty plates and", " dishwasher", " mower", " cups", " grass"),
+    ("e08", "A lawnmower cuts tall green", " lawnmower", " plow", " grass", " snow"),
+    ("e09", "A sailboat moves forward when wind fills its", " sailboat", " motorboat", " sails", " engine"),
+    ("e10", "An airplane takes off down a long paved", " airplane", " ferry", " runway", " dock"),
+    ("e11", "A helmet protects a cyclist's", " helmet", " vest", " head", " chest"),
+    ("e12", "Sunglasses shield your eyes from bright", " sunglasses", " earplugs", " light", " noise"),
+    ("e13", "A bookmark holds your place inside a", " bookmark", " coaster", " book", " glass"),
+    ("e14", "An envelope holds a folded paper", " envelope", " wallet", " letter", " cash"),
+    ("e15", "A wallet holds cash and credit", " wallet", " suitcase", " cards", " clothes"),
+    ("e16", "A suitcase holds folded shirts for a long", " suitcase", " backpack", " trip", " hike"),
+    ("e17", "A leash is clipped to the collar of a", " leash", " bridle", " dog", " horse"),
+    ("e18", "An aquarium is a glass tank built for", " aquarium", " terrarium", " fish", " lizards"),
+    ("e19", "A barn on a farm shelters horses and", " barn", " hangar", " cows", " planes"),
+    ("e20", "A library is a quiet building full of", " library", " bakery", " books", " bread"),
+    ("e21", "A bakery fills the street with the smell of fresh", " bakery", " florist", " bread", " flowers"),
+    ("e22", "A pharmacy sells prescription", " pharmacy", " hardware", " drugs", " tools"),
+    ("e23", "A museum displays ancient art and", " museum", " stadium", " artifacts", " games"),
+    ("e24", "A cinema screens new feature", " cinema", " circus", " films", " acts"),
+    ("e25", "A prison locks convicted criminals inside", " prison", " hotel", " cells", " rooms"),
+    ("e26", "A lighthouse warns passing ships away from rocky", " lighthouse", " windmill", " shores", " fields"),
+    ("e27", "A bridge carries cars safely across a wide", " bridge", " tunnel", " river", " mountain"),
+    ("e28", "A dam holds back billions of gallons of", " dam", " fence", " water", " cattle"),
+    ("e29", "A chimney carries wood smoke up from the", " chimney", " gutter", " fireplace", " roof"),
+    ("e30", "A staircase lets people walk up to the second", " staircase", " sidewalk", " floor", " street"),
+    # Group 8: Clear factual single-token two-hop items across science, sports, music, nature
+    ("f01", "In basketball players score points by shooting through a", " basketball", " hockey", " hoop", " net"),
+    ("f02", "In tennis players hit a fuzzy yellow ball over a", " tennis", " golf", " net", " hole"),
+    ("f03", "In baseball a batter swings a wooden", " baseball", " soccer", " bat", " foot"),
+    ("f04", "In boxing two fighters wear padded leather", " boxing", " fencing", " gloves", " swords"),
+    ("f05", "In chess the game ends when a player traps the opponent's", " chess", " poker", " king", " chips"),
+    ("f06", "In archery an archer fires a sharp", " archery", " bowling", " arrow", " ball"),
+    ("f07", "A guitar player strums melodies across six", " guitar", " flute", " strings", " holes"),
+    ("f08", "A drummer keeps the rhythm by hitting a", " drummer", " singer", " drum", " note"),
+    ("f09", "A sculptor carves lifelike statues out of white", " sculptor", " weaver", " marble", " yarn"),
+    ("f10", "A potter shapes wet bowls on a spinning wheel from", " potter", " smith", " clay", " steel"),
+    ("f11", "A blacksmith hammers glowing horseshoes out of hot", " blacksmith", " jeweler", " iron", " gold"),
+    ("f12", "A tailor sews custom jackets out of fine", " tailor", " cobbler", " cloth", " leather"),
+    ("f13", "A butcher slices fresh steaks and chops of", " butcher", " grocer", " meat", " fruit"),
+    ("f14", "A chemist mixes acid and base inside a glass", " chemist", " plumber", " flask", " pipe"),
+    ("f15", "A plumber fixes leaking faucets and broken", " plumber", " roofer", " pipes", " tiles"),
+    ("f16", "An electrician wires switches and power", " electrician", " mason", " outlets", " bricks"),
+    ("f17", "An astronaut orbits high above the Earth inside a", " astronaut", " diver", " spacecraft", " wetsuit"),
+    ("f18", "A miner digs deep underground tunnels in search of", " miner", " logger", " coal", " timber"),
+    ("f19", "A logger fells tall pine trees in the forest for", " logger", " rancher", " timber", " beef"),
+    ("f20", "A sailor ties heavy knots using thick hemp", " sailor", " clerk", " rope", " tape"),
+    ("f21", "An oak tree drops hard brown acorns onto the", " oak", " palm", " ground", " sand"),
+    ("f22", "A cactus thrives in hot dry sandy", " cactus", " fern", " deserts", " forests"),
+    ("f23", "A whale swims through deep ocean waters as the largest", " whale", " ant", " mammal", " insect"),
+    ("f24", "A butterfly emerges with colorful wings from a", " butterfly", " chick", " cocoon", " egg"),
+    ("f25", "A kangaroo carries its tiny newborn joey inside a", " kangaroo", " turtle", " pouch", " shell"),
+    ("f26", "A turtle pulls its head safely inside its hard", " turtle", " fox", " shell", " den"),
+    ("f27", "A squirrel buries acorns to eat during cold", " squirrel", " swallow", " winter", " summer"),
+    ("f28", "A giraffe uses its long neck to eat high", " giraffe", " mole", " leaves", " roots"),
+    ("f29", "A volcano sends a dark plume of smoke and hot", " volcano", " geyser", " ash", " steam"),
+    ("f30", "A rainbow arches across the sky after a sunny", " rainbow", " blizzard", " storm", " freeze"),
 ]
 
 TWO_HOP_CANDIDATES: List[dict] = [
@@ -482,6 +578,7 @@ def build_all_for_model(model_name: str, out_dir: str, require_rank1_twohop: boo
                 clean_rank=rank_of(lp, a_tok),
                 clean_answer_tok=a_tok,
                 clean_top5=[model.to_string(i) for i in top5_ids],
+                clean_top5_ids=top5_ids,
             )
         clean_by_country[country] = dict(country_tok=ctok, funcs=f_data)
 
