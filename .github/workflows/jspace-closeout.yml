@@ -1,0 +1,323 @@
+name: EXP_019 J-Space Close-Out Compute
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/jspace-closeout.yml'
+      - '_STAGE2_JSPACE/EXP_019_SPEC.md'
+      - '_STAGE2_JSPACE/REGISTER.md'
+      - '_STAGE2_JSPACE/experiments/exp_019_jspace_closeout/**'
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: 'Which close-out stage to execute on cloud runners'
+        required: true
+        type: choice
+        default: 'all'
+        options:
+          - all
+          - preflight-only
+          - small-census
+          - medium-lens-and-swaps
+          - small-upgraded
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  OMP_NUM_THREADS: '4'
+  MKL_NUM_THREADS: '4'
+  JLENS_COMMIT: '581d398613e5602a5af361e1c34d3a92ea82ba8e'
+  EXP_DIR: '_STAGE2_JSPACE/experiments/exp_019_jspace_closeout'
+
+jobs:
+  cloud-preflight:
+    name: Cloud Preflight (Unit Tests + Neuronpedia Lens + 2-Prompt Smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install pinned CPU ML stack and jacobian-lens
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
+          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub pytest scipy
+          pip install --no-deps transformer-lens==2.15.0
+          mkdir -p _STAGE2_JSPACE/instrument
+          git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
+          git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
+          pip install --no-deps -e _STAGE2_JSPACE/instrument/jacobian-lens
+
+      - name: Run EXP_019 deterministic unit tests
+        run: pytest "$EXP_DIR/tests/test_exp019_closeout.py" -v
+
+      - name: Verify Neuronpedia GPT-2 Small lens download and 2-prompt cloud smoke test
+        run: |
+          mkdir -p /tmp/exp019_smoke
+          python "$EXP_DIR/run_small_census.py" \
+            --lens-path _STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt \
+            --out-dir /tmp/exp019_smoke \
+            --smoke | tee /tmp/exp019_smoke/smoke.log
+
+      - name: Upload smoke log
+        uses: actions/upload-artifact@v4
+        with:
+          name: exp019-cloud-preflight
+          path: /tmp/exp019_smoke
+
+  small-census:
+    name: Step 1a (H20) GPT-2 Small Band Census
+    if: github.event_name == 'workflow_dispatch' && (inputs.stage == 'all' || inputs.stage == 'small-census')
+    needs: cloud-preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install CPU ML stack and jacobian-lens
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
+          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub scipy
+          pip install --no-deps transformer-lens==2.15.0
+          mkdir -p _STAGE2_JSPACE/instrument
+          git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
+          git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
+          pip install --no-deps -e _STAGE2_JSPACE/instrument/jacobian-lens
+
+      - name: Run H20 Small band census (50 held-out + 93 multi-hop)
+        run: |
+          mkdir -p /tmp/exp019_out
+          python "$EXP_DIR/run_small_census.py" \
+            --lens-path _STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt \
+            --out-dir /tmp/exp019_out 2>&1 | tee /tmp/exp019_out/small_census.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exp019-small-census
+          path: /tmp/exp019_out
+
+  fit-medium-lens:
+    name: Step 1b Fit GPT-2 Medium Lens Shard ${{ matrix.shard }}
+    if: github.event_name == 'workflow_dispatch' && (inputs.stage == 'all' || inputs.stage == 'medium-lens-and-swaps')
+    needs: cloud-preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install CPU ML stack and jacobian-lens
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
+          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub scipy
+          mkdir -p _STAGE2_JSPACE/instrument
+          git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
+          git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
+          pip install --no-deps -e _STAGE2_JSPACE/instrument/jacobian-lens
+
+      - name: Fit 25-prompt WikiText-103 shard ${{ matrix.shard }} of 4
+        run: |
+          mkdir -p /tmp/medium_shard_${{ matrix.shard }}
+          python "$EXP_DIR/fit_medium_shard.py" \
+            --model gpt2-medium \
+            --total-prompts 100 \
+            --shard-index ${{ matrix.shard }} \
+            --num-shards 4 \
+            --dim-batch 8 \
+            --out-dir /tmp/medium_shard_${{ matrix.shard }} \
+            2>&1 | tee /tmp/medium_shard_${{ matrix.shard }}/fit_shard_${{ matrix.shard }}.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exp019-medium-shard-${{ matrix.shard }}
+          path: |
+            /tmp/medium_shard_${{ matrix.shard }}/shard_${{ matrix.shard }}.pt
+            /tmp/medium_shard_${{ matrix.shard }}/shard_${{ matrix.shard }}_meta.json
+            /tmp/medium_shard_${{ matrix.shard }}/fit_shard_${{ matrix.shard }}.log
+
+  merge-medium-lens:
+    name: Step 1b Merge 4 Medium Lens Shards
+    if: github.event_name == 'workflow_dispatch' && (inputs.stage == 'all' || inputs.stage == 'medium-lens-and-swaps')
+    needs: fit-medium-lens
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install CPU ML stack and jacobian-lens
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
+          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub scipy
+          mkdir -p _STAGE2_JSPACE/instrument
+          git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
+          git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
+          pip install --no-deps -e _STAGE2_JSPACE/instrument/jacobian-lens
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: exp019-medium-shard-*
+          path: /tmp/medium_shards
+
+      - name: Merge shards with exact valid-position weighting and run P0-3 sanity gate
+        run: |
+          mkdir -p /tmp/medium_merged
+          python "$EXP_DIR/merge_medium_shards.py" \
+            --shards-dir /tmp/medium_shards \
+            --out-lens /tmp/medium_merged/jlens_gpt2_medium_100.pt \
+            --expected-prompts 100 2>&1 | tee /tmp/medium_merged/merge_medium.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exp019-medium-lens
+          path: /tmp/medium_merged
+
+  medium-swaps:
+    name: Step 1b (H20a) GPT-2 Medium Causal Swaps
+    if: github.event_name == 'workflow_dispatch' && (inputs.stage == 'all' || inputs.stage == 'medium-lens-and-swaps')
+    needs: merge-medium-lens
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install CPU ML stack and jacobian-lens
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
+          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub scipy
+          pip install --no-deps transformer-lens==2.15.0
+          mkdir -p _STAGE2_JSPACE/instrument
+          git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
+          git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
+          pip install --no-deps -e _STAGE2_JSPACE/instrument/jacobian-lens
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: exp019-medium-lens
+          path: /tmp/medium_merged
+
+      - name: Build Medium batteries and run report + disjoint country swaps (Control A + B)
+        run: |
+          mkdir -p /tmp/exp019_medium_out
+          python "$EXP_DIR/build_upgraded_batteries.py" \
+            --model gpt2-medium \
+            --out-dir /tmp/exp019_medium_out 2>&1 | tee /tmp/exp019_medium_out/medium_pilot.log
+          python "$EXP_DIR/run_swaps_exp019.py" \
+            --model gpt2-medium \
+            --lens-path /tmp/medium_merged/jlens_gpt2_medium_100.pt \
+            --battery report \
+            --battery-json /tmp/exp019_medium_out/battery_report_gpt2_medium.json \
+            --out-dir /tmp/exp019_medium_out 2>&1 | tee /tmp/exp019_medium_out/medium_report.log
+          python "$EXP_DIR/run_swaps_exp019.py" \
+            --model gpt2-medium \
+            --lens-path /tmp/medium_merged/jlens_gpt2_medium_100.pt \
+            --battery country_disjoint \
+            --battery-json /tmp/exp019_medium_out/battery_country_disjoint_gpt2_medium.json \
+            --out-dir /tmp/exp019_medium_out 2>&1 | tee /tmp/exp019_medium_out/medium_country.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exp019-medium-swaps
+          path: /tmp/exp019_medium_out
+
+  small-upgraded:
+    name: Steps 2-4 (H20b & H20c) Disjoint Country & Scaled Rank-1 Two-Hop Swaps (Small)
+    if: github.event_name == 'workflow_dispatch' && (inputs.stage == 'all' || inputs.stage == 'small-upgraded')
+    needs: cloud-preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install CPU ML stack and jacobian-lens
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
+          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub scipy
+          pip install --no-deps transformer-lens==2.15.0
+          mkdir -p _STAGE2_JSPACE/instrument
+          git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
+          git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
+          pip install --no-deps -e _STAGE2_JSPACE/instrument/jacobian-lens
+
+      - name: Download verified Neuronpedia lens, build strictly disjoint Small batteries, and run swaps
+        run: |
+          mkdir -p /tmp/exp019_small_out
+          python -c "import sys; sys.path.insert(0, '$EXP_DIR'); from common import ensure_neuronpedia_small_lens; print(ensure_neuronpedia_small_lens('_STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt'))"
+          python "$EXP_DIR/build_upgraded_batteries.py" \
+            --model gpt2 \
+            --out-dir /tmp/exp019_small_out 2>&1 | tee /tmp/exp019_small_out/small_pilot.log
+          python "$EXP_DIR/run_swaps_exp019.py" \
+            --model gpt2 \
+            --lens-path _STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt \
+            --battery country_disjoint \
+            --battery-json /tmp/exp019_small_out/battery_country_disjoint_gpt2.json \
+            --out-dir /tmp/exp019_small_out 2>&1 | tee /tmp/exp019_small_out/small_country_disjoint.log
+          python "$EXP_DIR/run_swaps_exp019.py" \
+            --model gpt2 \
+            --lens-path _STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt \
+            --battery twohop_rank1 \
+            --battery-json /tmp/exp019_small_out/battery_twohop_rank1_gpt2.json \
+            --out-dir /tmp/exp019_small_out 2>&1 | tee /tmp/exp019_small_out/small_twohop_rank1.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exp019-small-upgraded
+          path: /tmp/exp019_small_out
+
+  summarize:
+    name: Generate Co-Headline Control B Summary Tables
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.stage != 'preflight-only' && !cancelled() && (needs.small-census.result == 'success' || needs.medium-swaps.result == 'success' || needs.small-upgraded.result == 'success')
+    needs: [small-census, medium-swaps, small-upgraded]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/exp019_all
+
+      - name: Consolidate outputs and compute exact permutation verdicts
+        run: |
+          mkdir -p /tmp/exp019_flat /tmp/exp019_summary
+          find /tmp/exp019_all -type f \( -name '*.json' -o -name '*.csv' -o -name '*.log' -o -name '*.md' \) -exec cp -n {} /tmp/exp019_flat/ \;
+          python "$EXP_DIR/summarize_closeout.py" \
+            --in-dir /tmp/exp019_flat \
+            --out-md /tmp/exp019_summary/closeout_summary.md \
+            --out-json /tmp/exp019_summary/closeout_verdicts.json
+          cat /tmp/exp019_summary/closeout_summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exp019-closeout-summary
+          path: /tmp/exp019_summary

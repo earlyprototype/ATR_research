@@ -23,12 +23,12 @@ marked, with their git hashes. Nothing is deleted.
 
 ---
 
-## 1. Hypothesis register (H0 to H19b)
+## 1. Hypothesis register (H0 to H20c)
 
-**Next free hypothesis ID: H20** (H16 through H19b allocated 2026-09-05, erratum (f)). H1 to H3 are unallocated gaps and stay
+**Next free hypothesis ID: H21** (H20 through H20c allocated 2026-12-23, erratum (g); H16 through H19b allocated 2026-09-05, erratum (f)). H1 to H3 are unallocated gaps and stay
 unfilled: every Stage 2 spec says "continuing the numbering", so
 backfilling a low gap would break the reader's expectation that number
-order tracks time order. Do not backfill; continue at H20.
+order tracks time order. Do not backfill; continue at H21.
 
 | ID | Owning experiment | Statement (one line) | Verdict | Recorded at |
 |---|---|---|---|---|
@@ -64,6 +64,10 @@ order tracks time order. Do not backfill; continue at H20.
 | H19 | EXP_018 | In a rotary-position chat model looped at natural loudness with position 0 excluded from the norm, the token positions do not collapse to one vector: the mean pairwise cosine between positions of the settled tensor stays below 0.99, where GPT-2 Small reaches 1.00 by about iteration 10 | **SUPPORTED** (median 0.726 across the 25 prompts, range 0.483 to 0.929; 0 of 25 at or above 0.99 at the cap, which is where the wording scores them; no upward trend over 150 repetitions. Two prompts cross 0.99 in passing mid-run, F01_anger at five repetitions between 24 and 33 with a highest value of 0.997077 and B03_moon at repetitions 74 and 75 with a highest value of 0.996001, and both fall back within two repetitions. On the position-0-excluded measure the tables carry beside it, two further prompts cross 0.99 for one repetition each, A03_neuro at repetition 3 in this arm and A08_linguistics at repetition 128 in the pilot arm, and no prompt in either arm ends at or above 0.99 on either measure) | `experiments/exp_018_chat_port/RESULTS_EXP018.md` |
 | H19a | EXP_018 | At natural loudness the modern model's loop settles (lag-2 gate, cosine 0.999 sustained over three checks) on at least half of the run prompts within the iteration budget | **NOT SUPPORTED** (0 of 25 settled; budget was a 150-repetition cap, set in the spec from measured cost. Best lag-2 cosine after repetition 100 has a median of 0.9939 per prompt and a highest value anywhere of 0.9986, against the 0.999 the gate must exceed and hold. Longer horizons untested) | same |
 | H19b | EXP_018 | The modern model's settled states have a lower J-space share on its pre-fitted lens than its ordinary prompt residuals at the same layer (the H16b test transplanted) | **HELD, awaiting TC-RULING on PR #86 decision item 5** (whether H19b is UNTESTABLE on its pre-registered wording because 0 of 25 prompts met the H19a settling gate, or SUPPORTED on the 150-repetition cap states at 15 of 15 band layers, paired permutation p 0.0001 at 10,000 draws, ordinary band median 0.031 vs cap median 0.0014; verdict word held per R8 and `experiments/exp_018_chat_port/REGISTER_VERDICTS.md`) | `experiments/exp_018_chat_port/RESULTS_EXP018.md` |
+| H20 | EXP_019 | GPT-2 Small readout band census (the EXP_012m protocol run on the verified Neuronpedia gpt2-small Jacobian lens): a coherent lens-dominant band of at least three contiguous layers exists across the 50 held-out prompts at the final prediction position, resolving the untested H7 comparison alongside Medium | **PRE-REGISTERED (pending cloud run, issue #99)** | `EXP_019_SPEC.md` |
+| H20a | EXP_019 | GPT-2 Medium causal swaps (the EXP_016 report-swap and multi-question country-swap protocol run on the 100-prompt Medium Jacobian lens): exchanging two lens coordinates redirects at least 50 percent of held-out report-swap frames and at least 50 percent of held-out country pairs, against at most 10 percent for both norm-matched Control A and disturbance-size-matched Control B | **PRE-REGISTERED (pending cloud run, issue #99)** | `EXP_019_SPEC.md` |
+| H20b | EXP_019 | Strictly disjoint multi-question country swaps on base GPT-2 Small: on held-out pairs where no country appears more than once anywhere in the held-out set and target answers are excluded from the unmodified top five, exchanging lens coordinates redirects at least two of three questions on at least 50 percent of pairs against at most 10 percent for both Control A and Control B, with exact independent pair-level permutation probability below 0.01 | **PRE-REGISTERED (pending cloud run, issue #99)** | `EXP_019_SPEC.md` |
+| H20c | EXP_019 | Scaled rank-one intermediate-step surgery on base GPT-2 Small: on at least 40 disjoint held-out two-step factual completions answered at rank one by the unmodified model (zero shared concepts between tuning and held-out halves), swapping the intermediate concept coordinate flips the final answer significantly more often than both Control A and Control B, with exact independent permutation probability below 0.01 | **PRE-REGISTERED (pending cloud run, issue #99)** | `EXP_019_SPEC.md` |
 
 ### Retired bindings (kept visible; never reuse)
 
@@ -118,6 +122,7 @@ wrote at the time; read them against this table.
 | EXP_016 | Completion-compatible swap battery on base GPT-2 Small (report swap, flexible generalisation, intermediate-step surgery) with the Neuronpedia lens (H17, H17a, H17b) | **COMPLETE** (2026-09-05; branch `claude/latent-context-small-llms-u2jdig-exp016`; 68,000 swap conditions in 50 minutes of processor time) | `EXP_016_SPEC.md` (committed `47efd8d` before any swap ran) | `experiments/exp_016_swaps_small/RESULTS_EXP016.md` |
 | EXP_017 | Post-trained twin: LaMini-GPT-124M under the Stage 1 full-stack loop and the J-space overlap probe, base against post-trained (H18, H18a, H18b) | **COMPLETE** (2026-09-05) | `EXP_017_SPEC.md` | `experiments/exp_017_lamini_twin/RESULTS_EXP017.md` |
 | EXP_018 | First modern chat-model port: Qwen3-1.7B under natural loudness with position 0 excluded from the norm, with its pre-fitted Neuronpedia lens (H19, H19a, H19b). Gemma-3-270M, the note's first choice, is licence-gated in this environment (HTTP 401 without a token); the Qwen2.5-0.5B-Instruct fallback was not needed | **COMPLETE** (2026-09-05; 25 prompts bare text plus a 5-prompt chat-template pilot; six recorded deviations, led by bfloat16 weights with float32 loop arithmetic because the registered loader does not fit in this machine's memory) | `EXP_018_SPEC.md` | `experiments/exp_018_chat_port/RESULTS_EXP018.md` |
+| EXP_019 | J-space close-out benchmark: Small-vs-Medium readout and causal-swap symmetry check, strictly disjoint multi-question country swaps, scaled rank-one intermediate-step surgery, and co-headline disturbance-size-matched Control B executed via GitHub Actions cloud runners (H20, H20a, H20b, H20c, issue #99) | **PRE-REGISTERED (cloud compute workflow ready; issue #99)** | `EXP_019_SPEC.md` | pending cloud run |
 
 ---
 
@@ -264,6 +269,10 @@ wording and is scored on it; the corrected-null comparison it can no longer
 express (the 18 null-model basins were superseded by the matched-ν re-run,
 lucier finding F4) is carried by H16. The lens file's SHA-256 digest is
 recorded in each results record so the instrument is reproducible.
+
+### (g) 2026-12-23 allocation for J-space close-out and cloud compute (issue #99)
+
+On 2026-12-23 TC directed, in session, that the four statistical and symmetry close-out steps identified in roadmap issue #98 and tracked in issue #99 be pre-registered and executed via a GitHub Actions cloud compute workflow. Under that direction this erratum allocates EXP_019 and hypotheses H20 through H20c. EXP_019 closes four specific gaps left open between EXP_012m (Medium readout band census) and EXP_016 (Small causal swaps): symmetric readout and swap testing across both GPT-2 Small and GPT-2 Medium, strictly disjoint held-out country pairs for multi-question swaps, a scaled rank-one two-step reasoning surgery battery, and promotion of disturbance-size-matched Control B to co-headline status alongside Control A.
 
 *Mirror maintenance: when this file changes an allocation, post the change
 to discussion #37 in the same working session. This file is the authority;
