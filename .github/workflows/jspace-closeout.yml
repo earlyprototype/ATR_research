@@ -85,7 +85,7 @@ jobs:
             --lens-path _STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt \
             --battery country_disjoint \
             --battery-json /tmp/exp019_smoke/battery_country_disjoint_gpt2.json \
-            --max-units 1 \
+            --max-units 6 \
             --out-dir /tmp/exp019_smoke 2>&1 | tee /tmp/exp019_smoke/smoke_swaps.log
           test -s /tmp/exp019_smoke/records_country_disjoint_gpt2.csv
           test -s /tmp/exp019_smoke/provenance_country_disjoint_gpt2.json

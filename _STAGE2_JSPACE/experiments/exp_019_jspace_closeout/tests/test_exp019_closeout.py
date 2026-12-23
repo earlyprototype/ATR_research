@@ -251,10 +251,40 @@ class TestDisjointBatteries(unittest.TestCase):
         self.assertTrue(by_f["capital"]["scoreable"])
         self.assertTrue(by_f["continent"]["scoreable"])
 
+    def test_disjoint_country_pairs_allows_2_of_3_clean_and_never_scores_unclean_func(self):
+        from build_upgraded_batteries import build_disjoint_country_pairs
+
+        # Brazil fails capital (rank 9) but passes language and continent (rank 1).
+        # It must still form a disjoint pair with 2 scoreable functions, and capital must NOT be scoreable.
+        fake_clean = {
+            "Brazil": {
+                "country_tok": 101,
+                "funcs": {
+                    "capital": {"clean_rank": 9, "clean_top5": [" Rio"], "clean_top5_ids": [999], "clean_answer_tok": 300},
+                    "language": {"clean_rank": 1, "clean_top5": [" Portug"], "clean_top5_ids": [301], "clean_answer_tok": 301},
+                    "continent": {"clean_rank": 1, "clean_top5": [" South"], "clean_top5_ids": [302], "clean_answer_tok": 302},
+                },
+            },
+            "France": {
+                "country_tok": 100,
+                "funcs": {
+                    "capital": {"clean_rank": 1, "clean_top5": [" Paris"], "clean_top5_ids": [200], "clean_answer_tok": 200},
+                    "language": {"clean_rank": 1, "clean_top5": [" French"], "clean_top5_ids": [201], "clean_answer_tok": 201},
+                    "continent": {"clean_rank": 1, "clean_top5": [" Europe"], "clean_top5_ids": [202], "clean_answer_tok": 202},
+                },
+            },
+        }
+        pairs = build_disjoint_country_pairs(fake_clean, min_scoreable=2, max_clean_rank=3)
+        self.assertEqual(len(pairs), 1)
+        by_f = {f["func"]: f for f in pairs[0]["funcs"]}
+        self.assertFalse(by_f["capital"]["scoreable"])
+        self.assertTrue(by_f["language"]["scoreable"])
+        self.assertTrue(by_f["continent"]["scoreable"])
+
     def test_twohop_rank1_and_concept_disjoint_split(self):
         from build_upgraded_batteries import TWO_HOP_CANDIDATES, partition_disjoint_twohop
 
-        self.assertGreaterEqual(len(TWO_HOP_CANDIDATES), 100)
+        self.assertGreaterEqual(len(TWO_HOP_CANDIDATES), 160)
 
         # Simulate clean pilot where 90 items pass strict rank-1 and 10 fail (rank 2)
         piloted = []
