@@ -48,7 +48,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
           pip install --extra-index-url https://download.pytorch.org/whl/cpu \
-            transformer-lens==2.15.0 transformers==4.51.3 datasets==3.5.0 \
+            transformer-lens==3.8.1 transformers==5.16.1 datasets==3.5.0 \
             pyyaml scipy pytest
           python -c "import torch; from transformer_lens import HookedTransformer; print('torch:', torch.__version__, 'cuda:', torch.cuda.is_available())"
           mkdir -p _STAGE2_JSPACE/instrument
@@ -158,7 +158,7 @@ jobs:
           set -euo pipefail
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-          pip install transformers==4.51.3 datasets==3.5.0 pyyaml scipy huggingface-hub tqdm
+          pip install transformers==5.16.1 datasets==3.5.0 pyyaml scipy huggingface-hub tqdm
           mkdir -p _STAGE2_JSPACE/instrument
           git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
           git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
@@ -201,7 +201,7 @@ jobs:
           set -euo pipefail
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-          pip install transformers==4.51.3 datasets==3.5.0 pyyaml scipy huggingface-hub tqdm
+          pip install transformers==5.16.1 datasets==3.5.0 pyyaml scipy huggingface-hub tqdm
           mkdir -p _STAGE2_JSPACE/instrument
           git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
           git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
@@ -248,7 +248,7 @@ jobs:
           set -euo pipefail
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-          pip install transformers==4.51.3 datasets==3.5.0 pyyaml scipy huggingface-hub tqdm
+          pip install transformers==5.16.1 datasets==3.5.0 pyyaml scipy huggingface-hub tqdm
           mkdir -p _STAGE2_JSPACE/instrument
           git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
           git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
@@ -294,7 +294,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
           pip install --extra-index-url https://download.pytorch.org/whl/cpu \
-            transformer-lens==2.15.0 transformers==4.51.3 datasets==3.5.0 \
+            transformer-lens==3.8.1 transformers==5.16.1 datasets==3.5.0 \
             pyyaml scipy
           mkdir -p _STAGE2_JSPACE/instrument
           git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
@@ -356,7 +356,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
           pip install --extra-index-url https://download.pytorch.org/whl/cpu \
-            transformer-lens==2.15.0 transformers==4.51.3 datasets==3.5.0 \
+            transformer-lens==3.8.1 transformers==5.16.1 datasets==3.5.0 \
             pyyaml scipy
           mkdir -p _STAGE2_JSPACE/instrument
           git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
