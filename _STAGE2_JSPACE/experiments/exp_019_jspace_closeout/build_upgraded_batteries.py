@@ -141,15 +141,23 @@ def build_disjoint_country_pairs(
             a_src = COUNTRY_CATALOG[src][f]
             a_tgt = COUNTRY_CATALOG[tgt][f]
             top5 = src_rec[f].get("clean_top5", [])
-            strict_ok = (a_src != a_tgt) and (a_tgt not in top5)
+            top5_ids = set(src_rec[f].get("clean_top5_ids", []))
+            src_tok = src_rec[f]["clean_answer_tok"]
+            tgt_tok = tgt_rec[f]["clean_answer_tok"]
+            strict_ok = (
+                (a_src != a_tgt)
+                and (src_tok != tgt_tok)
+                and (a_tgt not in top5)
+                and (tgt_tok not in top5_ids)
+            )
             out_funcs.append(
                 dict(
                     func=f,
                     prompt=tmpl.replace("{X}", src),
                     clean_answer=a_src,
                     target_answer=a_tgt,
-                    clean_answer_tok=src_rec[f]["clean_answer_tok"],
-                    target_answer_tok=tgt_rec[f]["clean_answer_tok"],
+                    clean_answer_tok=src_tok,
+                    target_answer_tok=tgt_tok,
                     clean_rank=src_rec[f]["clean_rank"],
                     clean_top5=list(top5),
                     scoreable=bool(strict_ok),
@@ -482,6 +490,7 @@ def build_all_for_model(model_name: str, out_dir: str, require_rank1_twohop: boo
                 clean_rank=rank_of(lp, a_tok),
                 clean_answer_tok=a_tok,
                 clean_top5=[model.to_string(i) for i in top5_ids],
+                clean_top5_ids=top5_ids,
             )
         clean_by_country[country] = dict(country_tok=ctok, funcs=f_data)
 

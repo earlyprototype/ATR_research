@@ -33,42 +33,113 @@ env:
 
 jobs:
   cloud-preflight:
-    name: Cloud Preflight (Unit Tests + Neuronpedia Lens + 2-Prompt Smoke)
+    name: Cloud Preflight (Unit Tests + All 4 Script Paths End-to-End Smoke)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install pinned CPU ML stack and jacobian-lens
+      - name: Install pinned CPU ML stack, transformer-lens, and jacobian-lens
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub pytest scipy
-          pip install --no-deps transformer-lens==2.15.0
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            transformer-lens==2.15.0 transformers==4.51.3 datasets==3.5.0 \
+            pyyaml scipy pytest
+          python -c "import torch; from transformer_lens import HookedTransformer; print('torch:', torch.__version__, 'cuda:', torch.cuda.is_available())"
           mkdir -p _STAGE2_JSPACE/instrument
           git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
           git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
           pip install --no-deps -e _STAGE2_JSPACE/instrument/jacobian-lens
 
       - name: Run EXP_019 deterministic unit tests
-        run: pytest "$EXP_DIR/tests/test_exp019_closeout.py" -v
-
-      - name: Verify Neuronpedia GPT-2 Small lens download and 2-prompt cloud smoke test
         run: |
+          set -euo pipefail
+          pytest "$EXP_DIR/tests/test_exp019_closeout.py" -v
+
+      - name: Smoke 1 - Verify Neuronpedia GPT-2 Small lens and band census
+        run: |
+          set -euo pipefail
           mkdir -p /tmp/exp019_smoke
           python "$EXP_DIR/run_small_census.py" \
             --lens-path _STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt \
             --out-dir /tmp/exp019_smoke \
-            --smoke | tee /tmp/exp019_smoke/smoke.log
+            --smoke 2>&1 | tee /tmp/exp019_smoke/smoke_census.log
+          test -s /tmp/exp019_smoke/small_census_results.json
+          test -s /tmp/exp019_smoke/small_census_table.md
 
-      - name: Upload smoke log
+      - name: Smoke 2 - Verify TransformerLens battery builder and 1-unit causal swap
+        run: |
+          set -euo pipefail
+          python "$EXP_DIR/build_upgraded_batteries.py" \
+            --model gpt2 \
+            --out-dir /tmp/exp019_smoke 2>&1 | tee /tmp/exp019_smoke/smoke_pilot.log
+          test -s /tmp/exp019_smoke/pilot_meta_gpt2.json
+          cat /tmp/exp019_smoke/pilot_meta_gpt2.json
+          python "$EXP_DIR/run_swaps_exp019.py" \
+            --model gpt2 \
+            --lens-path _STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt \
+            --battery country_disjoint \
+            --battery-json /tmp/exp019_smoke/battery_country_disjoint_gpt2.json \
+            --max-units 1 \
+            --out-dir /tmp/exp019_smoke 2>&1 | tee /tmp/exp019_smoke/smoke_swaps.log
+          test -s /tmp/exp019_smoke/records_country_disjoint_gpt2.csv
+          test -s /tmp/exp019_smoke/provenance_country_disjoint_gpt2.json
+          test "$(wc -l < /tmp/exp019_smoke/records_country_disjoint_gpt2.csv)" -gt 1
+
+      - name: Smoke 3 - Verify sharded Jacobian fit and merge end-to-end (2x1 prompt on gpt2)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/exp019_smoke/shards/s0 /tmp/exp019_smoke/shards/s1 /tmp/exp019_smoke/merged
+          python "$EXP_DIR/fit_medium_shard.py" \
+            --model gpt2 \
+            --total-prompts 2 \
+            --shard-index 0 \
+            --num-shards 2 \
+            --dim-batch 64 \
+            --max-seq-len 32 \
+            --out-dir /tmp/exp019_smoke/shards/s0 2>&1 | tee /tmp/exp019_smoke/smoke_shard0.log
+          python "$EXP_DIR/fit_medium_shard.py" \
+            --model gpt2 \
+            --total-prompts 2 \
+            --shard-index 1 \
+            --num-shards 2 \
+            --dim-batch 64 \
+            --max-seq-len 32 \
+            --out-dir /tmp/exp019_smoke/shards/s1 2>&1 | tee /tmp/exp019_smoke/smoke_shard1.log
+          test -s /tmp/exp019_smoke/shards/s0/shard_0.pt
+          test -s /tmp/exp019_smoke/shards/s1/shard_1.pt
+          python "$EXP_DIR/merge_medium_shards.py" \
+            --shards-dir /tmp/exp019_smoke/shards \
+            --out-lens /tmp/exp019_smoke/merged/merged_smoke.pt \
+            --expected-prompts 2 2>&1 | tee /tmp/exp019_smoke/smoke_merge.log
+          test -s /tmp/exp019_smoke/merged/merged_smoke.pt
+          test -s /tmp/exp019_smoke/merged/merged_smoke_merge_report.json
+
+      - name: Smoke 4 - Verify close-out summary generator on smoke outputs
+        run: |
+          set -euo pipefail
+          python "$EXP_DIR/summarize_closeout.py" \
+            --in-dir /tmp/exp019_smoke \
+            --out-md /tmp/exp019_smoke/closeout_summary.md \
+            --out-json /tmp/exp019_smoke/closeout_verdicts.json 2>&1 | tee /tmp/exp019_smoke/smoke_summary.log
+          test -s /tmp/exp019_smoke/closeout_summary.md
+          test -s /tmp/exp019_smoke/closeout_verdicts.json
+
+      - name: Upload smoke artifacts
         uses: actions/upload-artifact@v4
         with:
           name: exp019-cloud-preflight
-          path: /tmp/exp019_smoke
+          if-no-files-found: error
+          path: |
+            /tmp/exp019_smoke/*.log
+            /tmp/exp019_smoke/*.json
+            /tmp/exp019_smoke/*.md
+            /tmp/exp019_smoke/merged/*_merge_report.json
 
   small-census:
     name: Step 1a (H20) GPT-2 Small Band Census
@@ -84,10 +155,10 @@ jobs:
 
       - name: Install CPU ML stack and jacobian-lens
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub scipy
-          pip install --no-deps transformer-lens==2.15.0
+          pip install transformers==4.51.3 datasets==3.5.0 pyyaml scipy huggingface-hub tqdm
           mkdir -p _STAGE2_JSPACE/instrument
           git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
           git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
@@ -95,14 +166,18 @@ jobs:
 
       - name: Run H20 Small band census (50 held-out + 93 multi-hop)
         run: |
+          set -euo pipefail
           mkdir -p /tmp/exp019_out
           python "$EXP_DIR/run_small_census.py" \
             --lens-path _STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt \
             --out-dir /tmp/exp019_out 2>&1 | tee /tmp/exp019_out/small_census.log
+          test -s /tmp/exp019_out/small_census_results.json
+          test -s /tmp/exp019_out/small_census_table.md
 
       - uses: actions/upload-artifact@v4
         with:
           name: exp019-small-census
+          if-no-files-found: error
           path: /tmp/exp019_out
 
   fit-medium-lens:
@@ -123,9 +198,10 @@ jobs:
 
       - name: Install CPU ML stack and jacobian-lens
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub scipy
+          pip install transformers==4.51.3 datasets==3.5.0 pyyaml scipy huggingface-hub tqdm
           mkdir -p _STAGE2_JSPACE/instrument
           git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
           git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
@@ -133,6 +209,7 @@ jobs:
 
       - name: Fit 25-prompt WikiText-103 shard ${{ matrix.shard }} of 4
         run: |
+          set -euo pipefail
           mkdir -p /tmp/medium_shard_${{ matrix.shard }}
           python "$EXP_DIR/fit_medium_shard.py" \
             --model gpt2-medium \
@@ -142,10 +219,13 @@ jobs:
             --dim-batch 8 \
             --out-dir /tmp/medium_shard_${{ matrix.shard }} \
             2>&1 | tee /tmp/medium_shard_${{ matrix.shard }}/fit_shard_${{ matrix.shard }}.log
+          test -s /tmp/medium_shard_${{ matrix.shard }}/shard_${{ matrix.shard }}.pt
+          test -s /tmp/medium_shard_${{ matrix.shard }}/shard_${{ matrix.shard }}_meta.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: exp019-medium-shard-${{ matrix.shard }}
+          if-no-files-found: error
           path: |
             /tmp/medium_shard_${{ matrix.shard }}/shard_${{ matrix.shard }}.pt
             /tmp/medium_shard_${{ matrix.shard }}/shard_${{ matrix.shard }}_meta.json
@@ -165,9 +245,10 @@ jobs:
 
       - name: Install CPU ML stack and jacobian-lens
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub scipy
+          pip install transformers==4.51.3 datasets==3.5.0 pyyaml scipy huggingface-hub tqdm
           mkdir -p _STAGE2_JSPACE/instrument
           git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
           git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
@@ -178,17 +259,21 @@ jobs:
           pattern: exp019-medium-shard-*
           path: /tmp/medium_shards
 
-      - name: Merge shards with exact valid-position weighting and run P0-3 sanity gate
+      - name: Merge shards with exact prompt-count weighting and run P0-3 sanity gate
         run: |
+          set -euo pipefail
           mkdir -p /tmp/medium_merged
           python "$EXP_DIR/merge_medium_shards.py" \
             --shards-dir /tmp/medium_shards \
             --out-lens /tmp/medium_merged/jlens_gpt2_medium_100.pt \
             --expected-prompts 100 2>&1 | tee /tmp/medium_merged/merge_medium.log
+          test -s /tmp/medium_merged/jlens_gpt2_medium_100.pt
+          test -s /tmp/medium_merged/jlens_gpt2_medium_100_merge_report.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: exp019-medium-lens
+          if-no-files-found: error
           path: /tmp/medium_merged
 
   medium-swaps:
@@ -203,12 +288,14 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install CPU ML stack and jacobian-lens
+      - name: Install CPU ML stack, transformer-lens, and jacobian-lens
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub scipy
-          pip install --no-deps transformer-lens==2.15.0
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            transformer-lens==2.15.0 transformers==4.51.3 datasets==3.5.0 \
+            pyyaml scipy
           mkdir -p _STAGE2_JSPACE/instrument
           git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
           git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
@@ -221,26 +308,34 @@ jobs:
 
       - name: Build Medium batteries and run report + disjoint country swaps (Control A + B)
         run: |
+          set -euo pipefail
           mkdir -p /tmp/exp019_medium_out
           python "$EXP_DIR/build_upgraded_batteries.py" \
             --model gpt2-medium \
             --out-dir /tmp/exp019_medium_out 2>&1 | tee /tmp/exp019_medium_out/medium_pilot.log
+          test -s /tmp/exp019_medium_out/battery_report_gpt2_medium.json
+          test -s /tmp/exp019_medium_out/battery_country_disjoint_gpt2_medium.json
           python "$EXP_DIR/run_swaps_exp019.py" \
             --model gpt2-medium \
             --lens-path /tmp/medium_merged/jlens_gpt2_medium_100.pt \
             --battery report \
             --battery-json /tmp/exp019_medium_out/battery_report_gpt2_medium.json \
             --out-dir /tmp/exp019_medium_out 2>&1 | tee /tmp/exp019_medium_out/medium_report.log
+          test -s /tmp/exp019_medium_out/records_report_gpt2_medium.csv
+          test -s /tmp/exp019_medium_out/provenance_report_gpt2_medium.json
           python "$EXP_DIR/run_swaps_exp019.py" \
             --model gpt2-medium \
             --lens-path /tmp/medium_merged/jlens_gpt2_medium_100.pt \
             --battery country_disjoint \
             --battery-json /tmp/exp019_medium_out/battery_country_disjoint_gpt2_medium.json \
             --out-dir /tmp/exp019_medium_out 2>&1 | tee /tmp/exp019_medium_out/medium_country.log
+          test -s /tmp/exp019_medium_out/records_country_disjoint_gpt2_medium.csv
+          test -s /tmp/exp019_medium_out/provenance_country_disjoint_gpt2_medium.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: exp019-medium-swaps
+          if-no-files-found: error
           path: /tmp/exp019_medium_out
 
   small-upgraded:
@@ -255,12 +350,14 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install CPU ML stack and jacobian-lens
+      - name: Install CPU ML stack, transformer-lens, and jacobian-lens
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-          pip install transformers==4.51.3 datasets==3.5.0 einops jaxtyping fancy-einsum typeguard beartype rich tqdm pyyaml huggingface-hub scipy
-          pip install --no-deps transformer-lens==2.15.0
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            transformer-lens==2.15.0 transformers==4.51.3 datasets==3.5.0 \
+            pyyaml scipy
           mkdir -p _STAGE2_JSPACE/instrument
           git clone https://github.com/anthropics/jacobian-lens.git _STAGE2_JSPACE/instrument/jacobian-lens
           git -C _STAGE2_JSPACE/instrument/jacobian-lens checkout "$JLENS_COMMIT"
@@ -268,27 +365,35 @@ jobs:
 
       - name: Download verified Neuronpedia lens, build strictly disjoint Small batteries, and run swaps
         run: |
+          set -euo pipefail
           mkdir -p /tmp/exp019_small_out
           python -c "import sys; sys.path.insert(0, '$EXP_DIR'); from common import ensure_neuronpedia_small_lens; print(ensure_neuronpedia_small_lens('_STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt'))"
           python "$EXP_DIR/build_upgraded_batteries.py" \
             --model gpt2 \
             --out-dir /tmp/exp019_small_out 2>&1 | tee /tmp/exp019_small_out/small_pilot.log
+          test -s /tmp/exp019_small_out/battery_country_disjoint_gpt2.json
+          test -s /tmp/exp019_small_out/battery_twohop_rank1_gpt2.json
           python "$EXP_DIR/run_swaps_exp019.py" \
             --model gpt2 \
             --lens-path _STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt \
             --battery country_disjoint \
             --battery-json /tmp/exp019_small_out/battery_country_disjoint_gpt2.json \
             --out-dir /tmp/exp019_small_out 2>&1 | tee /tmp/exp019_small_out/small_country_disjoint.log
+          test -s /tmp/exp019_small_out/records_country_disjoint_gpt2.csv
+          test -s /tmp/exp019_small_out/provenance_country_disjoint_gpt2.json
           python "$EXP_DIR/run_swaps_exp019.py" \
             --model gpt2 \
             --lens-path _STAGE2_JSPACE/artifacts/jlens_gpt2_small_neuronpedia.pt \
             --battery twohop_rank1 \
             --battery-json /tmp/exp019_small_out/battery_twohop_rank1_gpt2.json \
             --out-dir /tmp/exp019_small_out 2>&1 | tee /tmp/exp019_small_out/small_twohop_rank1.log
+          test -s /tmp/exp019_small_out/records_twohop_rank1_gpt2.csv
+          test -s /tmp/exp019_small_out/provenance_twohop_rank1_gpt2.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: exp019-small-upgraded
+          if-no-files-found: error
           path: /tmp/exp019_small_out
 
   summarize:
@@ -309,15 +414,19 @@ jobs:
 
       - name: Consolidate outputs and compute exact permutation verdicts
         run: |
+          set -euo pipefail
           mkdir -p /tmp/exp019_flat /tmp/exp019_summary
           find /tmp/exp019_all -type f \( -name '*.json' -o -name '*.csv' -o -name '*.log' -o -name '*.md' \) -exec cp -n {} /tmp/exp019_flat/ \;
           python "$EXP_DIR/summarize_closeout.py" \
             --in-dir /tmp/exp019_flat \
             --out-md /tmp/exp019_summary/closeout_summary.md \
             --out-json /tmp/exp019_summary/closeout_verdicts.json
+          test -s /tmp/exp019_summary/closeout_summary.md
+          test -s /tmp/exp019_summary/closeout_verdicts.json
           cat /tmp/exp019_summary/closeout_summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
           name: exp019-closeout-summary
+          if-no-files-found: error
           path: /tmp/exp019_summary

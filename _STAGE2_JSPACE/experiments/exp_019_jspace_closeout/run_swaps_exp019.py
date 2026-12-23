@@ -137,6 +137,8 @@ def main():
 
     items = json.load(open(args.battery_json, encoding="utf-8"))
     units = expand_units(args.battery, items)
+    if not units:
+        raise RuntimeError(f"Battery {args.battery} in {args.battery_json} has zero scoreable units")
     if args.max_units > 0:
         units = units[: args.max_units]
     layers, sets, modes = layer_config(args.model, args.battery)

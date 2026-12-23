@@ -258,11 +258,15 @@ def count_valid_positions(tokenizer, prompts: Sequence[str], max_seq_len: int = 
     return total
 
 
-def merge_jacobian_shards(shards: Sequence[dict], expected_total_prompts: int) -> List[torch.Tensor]:
-    """Combine sharded Jacobian fits via exact valid-position weighting.
+def merge_jacobian_shards(
+    shards: Sequence[dict], expected_total_prompts: int
+) -> Dict[int, torch.Tensor]:
+    """Combine sharded Jacobian fits via exact prompt-count weighting.
 
-    Validates contiguous non-overlapping coverage of [0, expected_total_prompts)
-    so partial or duplicated shards fail loudly instead of silently distorting J.
+    Matches `jlens.fit` (`jacobian_sum[layer] / n_done`) and
+    `jlens.lens.JacobianLens.merge` identically, while validating contiguous
+    non-overlapping coverage of `[0, expected_total_prompts)` so partial or
+    duplicated shards fail loudly instead of silently distorting J.
     """
     if not shards:
         raise ValueError("No shards supplied to merge_jacobian_shards")
@@ -276,22 +280,35 @@ def merge_jacobian_shards(shards: Sequence[dict], expected_total_prompts: int) -
             )
         if en <= st:
             raise ValueError(f"Empty shard range [{st}, {en})")
-        if int(s["n_valid_positions"]) <= 0:
-            raise ValueError(f"Shard [{st}, {en}) has non-positive valid position weight")
+        n_p = int(s["n_prompts"])
+        if n_p <= 0:
+            raise ValueError(f"Shard [{st}, {en}) has non-positive n_prompts={n_p}")
         cursor = en
     if cursor != int(expected_total_prompts):
         raise ValueError(
             f"Incomplete shard coverage: ended at {cursor}, expected {expected_total_prompts}"
         )
 
-    n_layers = len(ordered[0]["jacobians"])
-    total_w = sum(int(s["n_valid_positions"]) for s in ordered)
-    merged: List[torch.Tensor] = []
-    for l in range(n_layers):
+    first_jacs = ordered[0]["jacobians"]
+    if not isinstance(first_jacs, dict):
+        raise TypeError(
+            f"Expected shard jacobians as dict[int, Tensor], got {type(first_jacs).__name__}"
+        )
+    layer_keys = sorted(int(k) for k in first_jacs.keys())
+    for s in ordered[1:]:
+        keys = sorted(int(k) for k in s["jacobians"].keys())
+        if keys != layer_keys:
+            raise ValueError(
+                f"Shard {s.get('shard_index')} layers {keys} != expected {layer_keys}"
+            )
+
+    total_w = sum(int(s["n_prompts"]) for s in ordered)
+    merged: Dict[int, torch.Tensor] = {}
+    for l in layer_keys:
         acc = None
         for s in ordered:
-            w = float(s["n_valid_positions"])
+            w = float(s["n_prompts"])
             t = s["jacobians"][l].float()
             acc = t * w if acc is None else acc + t * w
-        merged.append(acc / float(total_w))
+        merged[l] = acc / float(total_w)
     return merged
